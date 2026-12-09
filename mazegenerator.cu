@@ -4,12 +4,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <pthread.h>
 
 // Configurations of our maze
 #define DIM 32
 #define SIZE 2 * DIM * (DIM - 1)
 #define THREADS_NUM 1024
 #define BLOCK_NUM 128
+
+pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct maze {
     uint16_t nodes[DIM * DIM]; // Contains all vertices of graph
@@ -95,6 +98,18 @@ __global__ uint16_t topEdge(uint16_t index) {
     }
 }
 
+// Return the vertex of smaller index, (aka left or top vertex) incident to the edge
+// Precondition: Must be a valid index of an edge. Otherwise, things may break since we don't have checks.
+__global__ uint16_t edgeToVertex(uint16_t index) {
+    // Check if it is a horizontal edge
+    if (index < (DIM * (DIM -1 ))) {
+        uint16_t row = index / (DIM - 1);
+        return index + row;
+    } else {
+        return index - (DIM * (DIM - 1));
+    }
+}
+
 __global__ void kernel(maze_t* mazes) {
     // Do the actual maze generation using the algorithm
     // The pointer to THE maze we are creating
@@ -117,21 +132,95 @@ __global__ void kernel(maze_t* mazes) {
     // NOTE TO SELF: THINK OF A GOOD CONDITION FOR TERMINATION: MAYBE HAVE RANKS?
     // CONSIDER USING __synthreads_count(), so that we tally up how many vertices have ID == 0, so then when
     // every single vertex has id == 0, then count should go up to DIM * DIM, and when that holds true, we can terminate
-    int min = -1;
-    if (!maze->added[right]) {
-        min = maze->edges[right];
-    }
-    if (!(maze->added[left]) && (maze->edges[left] < min)) {
-        min = maze->edges[left];
-    }
-    if (!(maze->added[bottom]) && (maze->edges[bottom] < min)) {
-        min = maze->edges[bottom];
-    }
-    if (!(maze->added[top]) && (maze->edges[top] < min)) {
-        min = maze->edges[top];
-    }
-    // At this point we should have lowest weight edge from this specific vertex stored in min
-    // So then we need to compare with other vertices with same ID as us to find lowest weight edge in our connected component
+    bool finished = false;
+    // Stores the index of the edge with lowest weight for a given ID (aka connected component) of the graph.
+    __shared__ int minWeightEdge[DIM * DIM] = {-1};
+    do {
+        int minIdx = -1;
+        if (!maze->added[right]) {
+            minIdx = right;
+        }
+        if (!(maze->added[left]) && (maze->edges[left] < maze->edges[minIdx])) {
+            minIdx = left;
+        }
+        if (!(maze->added[bottom]) && (maze->edges[bottom] < maze->edges[minIdx])) {
+            minIdx = bottom;
+        }
+        if (!(maze->added[top]) && (maze->edges[top] < maze->edges[minIdx])) {
+            minIdx = top;
+        }
+        // At this point we should have lowest weight edge from this specific vertex stored in min
+        // So then we need to compare with other vertices with same ID as us to find lowest weight edge in our connected component
+        pthread_mutex_lock(&lock);
+        uint16_t id = maze->ids[threadIdx.x];
+        int globalMinIdx = minWeightEdge[id]; // Grab min weight edge of THIS given connected component
+        if (globalMinIdx == -1) {
+            globalMinIdx = minIdx;
+        } else if (maze->edges[minIdx] < maze->edges[globalMinIdx]) {
+            globalMinIdx = minIdx;
+        }
+        pthread_mutex_unlock(&lock);
+
+        // have the threads sync up
+        __syncthreads();
+
+        // Actually add the edge we found from the locked code chunk above, then merge IDs of connected components together
+
+        pthread_mutex_lock(&lock);
+        bool flag = false;
+        if (!maze->added[globalMinIdx]) {
+            flag = true;
+            maze->added[globalMinIdx] = true;
+        }
+        pthread_mutex_unlock(&lock);
+
+        if (flag) {
+            // Here is where we try to add the edge.
+            // Multiple different threads will try to add this edge, so only the first thread that makes it here will need to do the adding.
+            // So we will check if the edge is already added, and if not, we will add the edge and merge IDs of the connected components.
+            // Otherwise, do nothing in this restricted part of code.
+            
+            // we create a function where we pass in an index of the edge, which returns the two verticies. 
+            // Then check their IDs, and find which one is the smaller of the two.
+            // The smaller one will be the "destination ID" we want to change to, and the bigger one will be our "target ID" that we will need to check to be replaced.
+            // This target ID and destination ID wil need to be stored in some shared variable, and we can have all threads check for targetID and update to destinationID.
+
+            // Function can only return 1 value, so will return the vertex with the smaller index.
+            // Then, we will check if the value is less than DIM * (DIM - 1).
+            // If so, it is a horizontal edge, so the other vertex can be obtained by adding 1.
+            // If not, it is a vertical edge, so the other vertex can be obtained by adding DIM.
+            
+            // Function will give us the vertex of smaller index, aka the left vertex or top vertex
+            uint16_t minorVertex = edgeToVertex(globalMinIdx);
+            uint16_t majorVertex;
+            if (globalMinIdx < (DIM * (DIM - 1))) {
+            majorVertex = minorVertex + 1;
+            } else {
+            majorVertex = minorVertex + DIM;
+            }
+            uint16_t minorId = maze->ids[minorVertex];
+            uint16_t majorId = maze->ids[majorVertex];
+
+            // If minorId is currently bigger than majorId, swap accordingly so minorId is the smaller of the two IDs
+            if (minorId > majorId) {
+                uint16_t temp = minorId;
+                minorId = majorId;
+                majorId = temp;
+            }
+        }
+        // I WILL NEED TO MAKE A dyanmically allocated array (__global__) THAT ADDS THE PAIR OF minorId and majorId, so that all threads can simultaneously
+        // search for the majorId and update that to minorId.
+        __syncthreads();
+        // Then, we sync the threads, and go through the pairs of minorId and majorId in the array to update the majorIds to minorIds.
+        // NOTE TO SELF: WE WILL NEED A PAIR STRUCT SO WE COULD UPDATE THE CODE SO THE FUNCTION WHER WE PASS IN THE EDGE CAN RETURN THE STRUCT.
+ 
+
+        finished = false;
+        if (maze->ids[threadIdx.x] == 0) {
+            finished = true;
+        }
+    } while (__syncthreads_count(finished) != DIM * DIM);
+
 }
 
 void makeMazes(maze_t* mazes) {
