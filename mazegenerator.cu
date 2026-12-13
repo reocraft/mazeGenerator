@@ -21,8 +21,13 @@ typedef struct maze {
     bool added[SIZE]; // Checks whether an edge of a given index is added already or not
 } maze_t;
 
+typedef struct pair {
+    uint16_t node1;
+    uint16_t node2;
+} pair_t;
+
 // Creates weighted edges
-__global__ void initGraph(maze_t* maze) {
+__device__ void initGraph(maze_t* maze) {
     // Instead of generating random numbers, we should have an array of length SIZE and have
     // values 1 to SIZE in them, and when we pull out a value, we need to remove that value from the array
     // and decrement our local SIZE
@@ -51,62 +56,66 @@ __global__ void initGraph(maze_t* maze) {
 
 // Takes index of vertex, and returns the index of the right edge
 // If edge does not exist to the right, return -1
-__global__ uint16_t rightEdge(uint16_t index) {
+__device__ void rightEdge(uint16_t index, int* res) {
     uint16_t row = index / DIM;
     uint16_t col = index % DIM;
     // Check if vertex is not in the right most column
     if (col < DIM - 1) {
-        return index - row;
+        *res = index - row;
     } else {
-        return -1;
+        *res = -1;
     }
 }
 
-__global__ uint16_t leftEdge(uint16_t index) {
+__device__ void leftEdge(uint16_t index, int* res) {
+    uint16_t row = index / DIM;
     uint16_t col = index % DIM;
     // Check if we are not on left most column.
     // If we are not, then call rightEdge on vertex to the left.
     // Otherwise, return -1.
     if (col > 0) {
-        return rightEdge(index - 1);
+        *res = index - row + 1;
     } else {
-        return -1;
+        *res = -1;
     }
 }
 
 // Takes index of the vertex, and returns the index of the bottom edge
 // If edge does not exist below, return -1.
-__global__ uint16_t bottomEdge(uint16_t index) {
+__device__ void bottomEdge(uint16_t index, int* res) {
     uint16_t row = index / DIM;
     // Check if vertex is not in the bottom most row
     if (row < DIM - 1) {
-        return index + DIM * (DIM - 1);
+        *res = index + DIM * (DIM - 1);
     } else {
-        return -1;
+        *res = -1;
     }
 }
 
-__global__ uint16_t topEdge(uint16_t index) {
+__device__ void topEdge(uint16_t index, int* res) {
     uint16_t row = index / DIM;
     // Check if we are not on the top most row.
     // If we are not, then call bottomEdge on the vertex above this.
     // Otherwise, return -1.
     if (row > 0) {
-        return bottomEdge(index - DIM);
+        *res = index + DIM * (DIM - 1) - DIM;
     } else {
-        return -1;
+        *res = -1;
     }
 }
 
 // Return the vertex of smaller index, (aka left or top vertex) incident to the edge
 // Precondition: Must be a valid index of an edge. Otherwise, things may break since we don't have checks.
-__global__ uint16_t edgeToVertex(uint16_t index) {
+__device__ void edgeToVertex(uint16_t index, pair_t* res) {
     // Check if it is a horizontal edge
     if (index < (DIM * (DIM -1 ))) {
         uint16_t row = index / (DIM - 1);
-        return index + row;
+        res->node1 = index + row;
+        res->node2 = index + row + 1;
     } else {
-        return index - (DIM * (DIM - 1));
+
+        res->node1 = index - (DIM * (DIM - 1));
+        res->node1 = index - (DIM * (DIM - 1)) + DIM;
     }
 }
 
@@ -117,10 +126,14 @@ __global__ void kernel(maze_t* mazes) {
     // Initialize the edges and ids of the graph
     initGraph(maze);
     maze->ids[threadIdx.x] = threadIdx.x; // Initialize IDs of the vertices
-    uint16_t right = rightEdge(threadIdx.x);
-    uint16_t left = leftEdge(threadIdx.x);
-    uint16_t bottom = bottomEdge(threadIdx.x);
-    uint16_t top = topEdge(threadIdx.x);
+    int right;
+    rightEdge(threadIdx.x, &right);
+    int left;
+    leftEdge(threadIdx.x, &left);
+    int bottom;
+    bottomEdge(threadIdx.x, &bottom);
+    int top;
+    topEdge(threadIdx.x, &top);
     // None of the edges are not added at this point
     maze->added[right] = false;
     maze->added[bottom] = false;
@@ -134,8 +147,14 @@ __global__ void kernel(maze_t* mazes) {
     // every single vertex has id == 0, then count should go up to DIM * DIM, and when that holds true, we can terminate
     bool finished = false;
     // Stores the index of the edge with lowest weight for a given ID (aka connected component) of the graph.
-    __shared__ int minWeightEdge[DIM * DIM] = {-1};
+    __shared__ int minWeightEdge[DIM * DIM];
+    minWeightEdge[threadIdx.x] = -1;
+    __shared__ pair_t majorToMinor[SIZE]; // Pairs of minor-major pairs where majorid needs to be replaced by the minorid in the same pair
+    __shared__ int pairCount; // Keeps track of how many entries of majorToMinor we are considering for this iteration.
+    pairCount = 0;
+    __syncthreads();
     do {
+        pairCount = 0;
         int minIdx = -1;
         if (!maze->added[right]) {
             minIdx = right;
@@ -189,15 +208,12 @@ __global__ void kernel(maze_t* mazes) {
             // Then, we will check if the value is less than DIM * (DIM - 1).
             // If so, it is a horizontal edge, so the other vertex can be obtained by adding 1.
             // If not, it is a vertical edge, so the other vertex can be obtained by adding DIM.
+
+            pair_t majorMinor;
+            edgeToVertex(globalMinIdx, &majorMinor);
+            uint16_t minorVertex = majorMinor.node1;
+            uint16_t majorVertex = majorMinor.node2;
             
-            // Function will give us the vertex of smaller index, aka the left vertex or top vertex
-            uint16_t minorVertex = edgeToVertex(globalMinIdx);
-            uint16_t majorVertex;
-            if (globalMinIdx < (DIM * (DIM - 1))) {
-            majorVertex = minorVertex + 1;
-            } else {
-            majorVertex = minorVertex + DIM;
-            }
             uint16_t minorId = maze->ids[minorVertex];
             uint16_t majorId = maze->ids[majorVertex];
 
@@ -206,14 +222,32 @@ __global__ void kernel(maze_t* mazes) {
                 uint16_t temp = minorId;
                 minorId = majorId;
                 majorId = temp;
+                majorMinor.node1 = minorId;
+                majorMinor.node2 = majorId;
             }
+
+            // I WILL NEED TO MAKE A dyanmically allocated array (__shared__) THAT ADDS THE PAIR OF minorId and majorId, so that all threads can simultaneously
+            pthread_mutex_lock(&lock);
+            majorToMinor[pairCount] = majorMinor; // Add our pair into this array
+            pairCount++; // Increment our pairCount
+            pthread_mutex_unlock(&lock);
         }
-        // I WILL NEED TO MAKE A dyanmically allocated array (__global__) THAT ADDS THE PAIR OF minorId and majorId, so that all threads can simultaneously
-        // search for the majorId and update that to minorId.
         __syncthreads();
         // Then, we sync the threads, and go through the pairs of minorId and majorId in the array to update the majorIds to minorIds.
         // NOTE TO SELF: WE WILL NEED A PAIR STRUCT SO WE COULD UPDATE THE CODE SO THE FUNCTION WHER WE PASS IN THE EDGE CAN RETURN THE STRUCT.
- 
+        
+        // First, we need to take out an element from the majorToMinor array, and increment pairCount.
+        // Then, we will retrieve its majorId and minorId.
+        // Then each thread will check if its own ID matches with majorId.
+        // If it does, replace it with minorId.
+        for (int i = 0; i < pairCount; i++) {
+            pair_t currPair = majorToMinor[i]; // Retrieve current pair
+            if (maze->ids[threadIdx.x] == currPair.node2) {
+                maze->ids[threadIdx.x] = currPair.node1;
+            }
+        }
+        // Once every thread finishes updating their IDs, aka we've connected the components together, we sync threads.
+        __syncthreads();
 
         finished = false;
         if (maze->ids[threadIdx.x] == 0) {
