@@ -5,6 +5,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <curand_kernel.h>
+#include <time.h>
 
 // Configurations of our maze
 #define DIM 32
@@ -26,8 +28,15 @@ typedef struct pair {
     uint16_t node2;
 } pair_t;
 
+__device__ uint32_t xorshift(uint32_t& state){
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    return state;
+}
 // Creates weighted edges
-__device__ void initGraph(maze_t* maze) {
+// We looked up pseudorandom generator in cuda which doesn't require using __host__ functions
+__device__ void initGraph(maze_t* maze, unsigned long long seed) {
     // Instead of generating random numbers, we should have an array of length SIZE and have
     // values 1 to SIZE in them, and when we pull out a value, we need to remove that value from the array
     // and decrement our local SIZE
@@ -35,22 +44,21 @@ __device__ void initGraph(maze_t* maze) {
     if (threadIdx.x != 0) {
         return; // Only run this if threadIdx.x is 0. This part cannot be parallizable.
     }
-    int random;
-    int* sequence = (int*)malloc(sizeof(int) * SIZE); // Create array to store our sequence of values
-    for (int i = 0; i < SIZE; i++) {
-        sequence[i] = i+1; // Set the values to be 1, 2, 3, ... SIZE
+
+    uint32_t state = seed ^ ((blockIdx.x + threadIdx.x + 1) * 0x9E3779B9u);
+    if (state == 0) {
+        state = 1;
     }
-    int localSize = SIZE; // Initialize our local size
     for (int i = 0; i < SIZE; i++) {
-        srand(time(NULL));
-        random = rand() % localSize; // Get a number between 0 and localSize - 1
-        maze->edges[i] = sequence[random]; // Assign the value from the sequence onto the maze
-        // Now we have to remove this value from the sequence
-        for (int j = random; j < localSize - 1; j++) {
-            sequence[j] = sequence[j+1];
-        }
+        maze->edges[i] = i + 1;
     }
-    free(sequence); // Free our sequence
+
+    for (int i = 0; i < SIZE; i++) {
+        uint16_t idx = xorshift(state) % SIZE;
+        uint16_t temp = maze->edges[i];
+        maze->edges[i] = maze->edges[idx];
+        maze->edges[idx] = temp;
+    }
     // AFTER WE RETURN TO CALLER FOR THIS FUNCTION, HAVE OTHER THREADS WAIT TO SYNC UP
 }
 
@@ -119,12 +127,16 @@ __device__ void edgeToVertex(uint16_t index, pair_t* res) {
     }
 }
 
-__global__ void kernel(maze_t* mazes) {
+
+// WE CANNOT USE LOCKS
+// ALTERNATIVE IDEA TO FIX THEM: Add an additional thread per block which deals with the stuff
+// that we currently have to use a lock for
+__global__ void kernel(maze_t* mazes, unsigned long long seed) {
     // Do the actual maze generation using the algorithm
     // The pointer to THE maze we are creating
     maze_t* maze = &mazes[blockIdx.x];
     // Initialize the edges and ids of the graph
-    initGraph(maze);
+    initGraph(maze, seed);
     maze->ids[threadIdx.x] = threadIdx.x; // Initialize IDs of the vertices
     int right;
     rightEdge(threadIdx.x, &right);
@@ -257,7 +269,7 @@ __global__ void kernel(maze_t* mazes) {
 
 }
 
-void makeMazes(maze_t* mazes) {
+void makeMazes(maze_t* mazes, unsigned long long seed) {
     maze_t* gpu_mazes;
 
     // Allocate space for array in the GPU
@@ -272,7 +284,7 @@ void makeMazes(maze_t* mazes) {
     }
 
     // Invoke kernel
-    kernel<<<BLOCK_NUM, DIM * DIM>>>(gpu_mazes);
+    kernel<<<BLOCK_NUM, DIM * DIM>>>(gpu_mazes, seed);
 
     // Wait for kernel to finish
     if (cudaDeviceSynchronize() != cudaSuccess) {
@@ -291,5 +303,6 @@ void makeMazes(maze_t* mazes) {
 int main(int argc, char** argv) {
     // Make an array of mazes
     maze_t mazes[BLOCK_NUM];
+    makeMazes(mazes, time(NULL));
     return 0;
 }
