@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-#include <pthread.h>
+// #include <pthread.h>
 #include <curand_kernel.h>
 #include <time.h>
 
@@ -14,7 +14,7 @@
 #define THREADS_NUM 1024
 #define BLOCK_NUM 128
 
-pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+// pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 typedef struct maze {
     uint16_t nodes[DIM * DIM]; // Contains all vertices of graph
@@ -64,51 +64,51 @@ __device__ void initGraph(maze_t* maze, unsigned long long seed) {
 
 // Takes index of vertex, and returns the index of the right edge
 // If edge does not exist to the right, return -1
-__device__ void rightEdge(uint16_t index, int* res) {
+__device__ __host__ int rightEdge(uint16_t index) {
     uint16_t row = index / DIM;
     uint16_t col = index % DIM;
     // Check if vertex is not in the right most column
     if (col < DIM - 1) {
-        *res = index - row;
+        return index - row;
     } else {
-        *res = -1;
+        return -1;
     }
 }
 
-__device__ void leftEdge(uint16_t index, int* res) {
+__device__ int leftEdge(uint16_t index) {
     uint16_t row = index / DIM;
     uint16_t col = index % DIM;
     // Check if we are not on left most column.
     // If we are not, then call rightEdge on vertex to the left.
     // Otherwise, return -1.
     if (col > 0) {
-        *res = index - row - 1;
+        return index - row - 1;
     } else {
-        *res = -1;
+        return -1;
     }
 }
 
 // Takes index of the vertex, and returns the index of the bottom edge
 // If edge does not exist below, return -1.
-__device__ void bottomEdge(uint16_t index, int* res) {
+__device__ __host__ int bottomEdge(uint16_t index) {
     uint16_t row = index / DIM;
     // Check if vertex is not in the bottom most row
     if (row < DIM - 1) {
-        *res = index + DIM * (DIM - 1);
+        return index + DIM * (DIM - 1);
     } else {
-        *res = -1;
+        return -1;
     }
 }
 
-__device__ void topEdge(uint16_t index, int* res) {
+__device__ int topEdge(uint16_t index) {
     uint16_t row = index / DIM;
     // Check if we are not on the top most row.
     // If we are not, then call bottomEdge on the vertex above this.
     // Otherwise, return -1.
     if (row > 0) {
-        *res = index + DIM * (DIM - 1) - DIM;
+        return index + DIM * (DIM - 1) - DIM;
     } else {
-        *res = -1;
+        return -1;
     }
 }
 
@@ -138,14 +138,10 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
     // Initialize the edges and ids of the graph
     initGraph(maze, seed);
     maze->ids[threadIdx.x] = threadIdx.x; // Initialize IDs of the vertices
-    int right;
-    rightEdge(threadIdx.x, &right);
-    int left;
-    leftEdge(threadIdx.x, &left);
-    int bottom;
-    bottomEdge(threadIdx.x, &bottom);
-    int top;
-    topEdge(threadIdx.x, &top);
+    int right = rightEdge(threadIdx.x);
+    int left = leftEdge(threadIdx.x);
+    int bottom = bottomEdge(threadIdx.x);
+    int top = topEdge(threadIdx.x);
     // None of the edges are not added at this point
     if (right >= 0) {
         maze->added[right] = 0;
@@ -358,9 +354,56 @@ void makeMazes(maze_t* mazes, unsigned long long seed) {
     cudaFree(gpu_mazes);
 }
 
+void printMaze(maze_t* maze, FILE* f) {
+    for (int i = 0; i < (2 * DIM + 1); i++) {
+        fprintf(f, "X");
+    }
+    fprintf(f, "\n");
+    for (int r = 0; r < (2 * DIM - 1); r++) {
+        fprintf(f, "X");
+        // Print vertex, horizontal edge, vertex, etc.
+        if (r % 2 == 0) {
+            for (int c = 0; c < DIM; c++) {
+                // Print vertex and horizontal edge
+                fprintf(f, " ");
+                if (rightEdge(r/2 * DIM + c) != -1 && maze->added[rightEdge(r/2 * DIM + c)]) {
+                    fprintf(f, " ");
+                } else {
+                    fprintf(f, "X");
+                }
+                
+            }
+            fprintf(f, "X\n");
+        } else { // Print vertical edge, vertex, vertical edge, etc.
+            for (int c = 0; c < DIM; c++) {
+                if (bottomEdge(r/2 * DIM + c) != -1 && maze->added[bottomEdge(r/2 * DIM + c)]) {
+                    fprintf(f, " ");
+                    if (c < DIM - 1) {
+                        fprintf(f, "X");
+                    }
+                }
+            }
+            fprintf(f, "\n");
+        }
+        
+    }
+    for (int i = 0; i < (2 * DIM + 1); i++) {
+        fprintf(f, "X");
+    }
+    fprintf(f, "\n");
+}
+
 int main(int argc, char** argv) {
     // Make an array of mazes
     maze_t mazes[BLOCK_NUM];
     makeMazes(mazes, time(NULL));
+    FILE *f;
+    f = fopen("maze3.txt", "w");
+    if (f == NULL) {
+        perror("Error opening file\n");
+    }
+    printMaze(mazes, f);
+    fclose(f);
+    
     return 0;
 }
