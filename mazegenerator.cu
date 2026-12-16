@@ -361,7 +361,7 @@ void printMaze(maze_t* maze, FILE* f) {
     }
     fprintf(f, "\n");
     for (int r = 0; r < (2 * DIM - 1); r++) {
-        fprintf(f, "X"); // Left border
+        fprintf(f, r == 0 ? "S" : "X"); // Left border; print S indicating start for top left
         // Print vertex, horizontal edge, vertex, etc.
         if (r % 2 == 0) {
             for (int c = 0; c < DIM; c++) {
@@ -373,7 +373,7 @@ void printMaze(maze_t* maze, FILE* f) {
                     fprintf(f, maze->added[edge] ? " " : "X");
                 }
             }
-            fprintf(f, "X\n");
+            fprintf(f, (r == (2*DIM-2)) ? "E\n" : "X\n");
         } else { // Print vertical edge, wall corner, vertical edge, etc.
             for (int c = 0; c < DIM; c++) {
                 int edge = bottomEdge(r/2 * DIM + c);
