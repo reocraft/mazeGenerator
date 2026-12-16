@@ -355,43 +355,83 @@ void makeMazes(maze_t* mazes, unsigned long long seed) {
 }
 
 void printMaze(maze_t* maze, FILE* f) {
-    for (int i = 0; i < (2 * DIM + 1); i++) {
-        fprintf(f, "X");
-    }
-    fprintf(f, "\n");
-    for (int r = 0; r < (2 * DIM - 1); r++) {
-        fprintf(f, "X");
-        // Print vertex, horizontal edge, vertex, etc.
-        if (r % 2 == 0) {
-            for (int c = 0; c < DIM; c++) {
+    //c :)
+         // Print vertex, horizontal edge, vertex, etc.
+         if (r % 2 == 0) {
+             for (int c = 0; c < DIM; c++) {
                 // Print vertex and horizontal edge
-                fprintf(f, " ");
+                // Print vertex
+                 fprintf(f, " ");
                 if (rightEdge(r/2 * DIM + c) != -1 && maze->added[rightEdge(r/2 * DIM + c)]) {
                     fprintf(f, " ");
                 } else {
                     fprintf(f, "X");
-                }
+                // Print horizontal edge (the last column has none; the right border closes the row)
+                if (c < DIM - 1) {
+                    int edge = rightEdge(r/2 * DIM + c);
+                    fprintf(f, maze->added[edge] ? " " : "X");
+                 }
                 
-            }
-            fprintf(f, "X\n");
-        } else { // Print vertical edge, vertex, vertical edge, etc.
-            for (int c = 0; c < DIM; c++) {
+             }}
+             fprintf(f, "X\n");
+ // Print vertical edge, vertex, vertical edge, etc.
+        } else { // Print vertical edge, wall corner, vertical edge, etc.
+             for (int c = 0; c < DIM; c++) {
                 if (bottomEdge(r/2 * DIM + c) != -1 && maze->added[bottomEdge(r/2 * DIM + c)]) {
                     fprintf(f, " ");
                     if (c < DIM - 1) {
                         fprintf(f, "X");
                     }
-                }
-            }
+                int edge = bottomEdge(r/2 * DIM + c);
+                fprintf(f, maze->added[edge] ? " " : "X");
+                // Corner between two vertical edges is always a wall
+                if (c < DIM - 1) {
+                    fprintf(f, "X");
+                 }
+             }
             fprintf(f, "\n");
+            fprintf(f, "X\n");
+        }         
         }
+    }
+    
+// --------------------
+//     for (int i = 0; i < (2 * DIM + 1); i++) {
+//         fprintf(f, "X");
+//     }
+//     fprintf(f, "\n");
+//     for (int r = 0; r < (2 * DIM - 1); r++) {
+//         fprintf(f, "X");
+//         // Print vertex, horizontal edge, vertex, etc.
+//         if (r % 2 == 0) {
+//             for (int c = 0; c < DIM; c++) {
+//                 // Print vertex
+//                 fprintf(f, " ");
+//                 // Print horizontal edge (the last column has none; the right border closes the row)
+//                 if (c < DIM - 1) {
+//                     int edge = rightEdge(r/2 * DIM + c);
+//                     fprintf(f, maze->added[edge] ? " " : "X");
+//                 }
+//             }
+//             fprintf(f, "X\n");
+//         } else { // Print vertical edge, wall corner, vertical edge, etc.
+//             for (int c = 0; c < DIM; c++) {
+//                 int edge = bottomEdge(r/2 * DIM + c);
+//                 fprintf(f, maze->added[edge] ? " " : "X");
+//                 // Corner between two vertical edges is always a wall
+//                 if (c < DIM - 1) {
+//                     fprintf(f, "X");
+//                 }
+//             }
+//             fprintf(f, "X\n");
+//         }
         
-    }
-    for (int i = 0; i < (2 * DIM + 1); i++) {
-        fprintf(f, "X");
-    }
-    fprintf(f, "\n");
-}
+//     }
+//     for (int i = 0; i < (2 * DIM + 1); i++) {
+//         fprintf(f, "X");
+//     }
+//     fprintf(f, "\n");
+// }
 
 int main(int argc, char** argv) {
     // Make an array of mazes
