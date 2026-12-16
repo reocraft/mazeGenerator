@@ -10,7 +10,7 @@
 
 // Configurations of our maze
 #define DIM 32
-#define SIZE 2 * DIM * (DIM - 1)
+#define SIZE (2 * DIM * (DIM - 1))
 #define THREADS_NUM 1024
 #define BLOCK_NUM 128
 
@@ -82,7 +82,7 @@ __device__ void leftEdge(uint16_t index, int* res) {
     // If we are not, then call rightEdge on vertex to the left.
     // Otherwise, return -1.
     if (col > 0) {
-        *res = index - row + 1;
+        *res = index - row - 1;
     } else {
         *res = -1;
     }
@@ -123,7 +123,7 @@ __device__ void edgeToVertex(uint16_t index, pair_t* res) {
     } else {
 
         res->node1 = index - (DIM * (DIM - 1));
-        res->node1 = index - (DIM * (DIM - 1)) + DIM;
+        res->node2 = index - (DIM * (DIM - 1)) + DIM;
     }
 }
 
@@ -147,8 +147,12 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
     int top;
     topEdge(threadIdx.x, &top);
     // None of the edges are not added at this point
-    maze->added[right] = 0;
-    maze->added[bottom] = 0;
+    if (right >= 0) {
+        maze->added[right] = 0;
+    }
+    if (bottom >= 0) {
+        maze->added[bottom] = 0;
+    }
     // Wait for all threads to sync up
     __syncthreads();
 
@@ -158,26 +162,38 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
     // CONSIDER USING __synthreads_count(), so that we tally up how many vertices have ID == 0, so then when
     // every single vertex has id == 0, then count should go up to DIM * DIM, and when that holds true, we can terminate
     bool finished = false;
-    // Stores the index of the edge with lowest weight for a given ID (aka connected component) of the graph.
+    // For each ID (aka connected component), stores the WEIGHT of its lowest-weight edge.
     __shared__ uint32_t minWeightEdge[DIM * DIM];
     minWeightEdge[threadIdx.x] = UINT32_MAX;
+    // For each ID (aka connected component), stores the INDEX of its lowest-weight edge.
+    // UINT16_MAX means no candidate edge was found
+    __shared__ uint16_t minEdgeIdx[DIM * DIM];
+    minEdgeIdx[threadIdx.x] = UINT16_MAX;
     __shared__ pair_t majorToMinor[SIZE]; // Pairs of minor-major pairs where majorid needs to be replaced by the minorid in the same pair
     __shared__ int pairCount; // Keeps track of how many entries of majorToMinor we are considering for this iteration.
     pairCount = 0;
     __syncthreads();
     do {
         pairCount = 0;
+        minWeightEdge[threadIdx.x] = UINT32_MAX;
+        minEdgeIdx[threadIdx.x] = UINT16_MAX;
+        __syncthreads();
         uint16_t minIdx = UINT16_MAX;
-        if (!maze->added[right]) {
+        uint16_t myId = maze->ids[threadIdx.x];
+        if (right >= 0 && maze->ids[threadIdx.x + 1] != myId && 
+            !maze->added[right] && minIdx == UINT16_MAX) {
             minIdx = right;
         }
-        if (!(maze->added[left]) && (maze->edges[left] < maze->edges[minIdx])) {
+        if (left >= 0 && maze->ids[threadIdx.x - 1] != myId && 
+            !(maze->added[left]) && (minIdx == UINT16_MAX || maze->edges[left] < maze->edges[minIdx])) {
             minIdx = left;
         }
-        if (!(maze->added[bottom]) && (maze->edges[bottom] < maze->edges[minIdx])) {
+        if (bottom >= 0 && maze->ids[threadIdx.x + 1] != myId && 
+            !(maze->added[bottom]) && (minIdx == UINT16_MAX || maze->edges[bottom] < maze->edges[minIdx])) {
             minIdx = bottom;
         }
-        if (!(maze->added[top]) && (maze->edges[top] < maze->edges[minIdx])) {
+        if (top >= 0 && maze->ids[threadIdx.x + 1] != myId && 
+            !(maze->added[top]) && (minIdx == UINT16_MAX || maze->edges[top] < maze->edges[minIdx])) {
             minIdx = top;
         }
         // At this point we should have lowest weight edge from this specific vertex stored in min
@@ -186,8 +202,16 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
         // Unfortunately it was very difficult to do this part concurrently
 
         uint16_t id = maze->ids[threadIdx.x];
-        uint32_t weight = maze->edges[minIdx];
-        atomicMin(&minWeightEdge[id], weight);
+        // find the smallest weight in each component.
+        if (minIdx != UINT16_MAX) {
+            atomicMin(&minWeightEdge[id], (uint32_t)maze->edges[minIdx]);
+        }
+        __syncthreads();
+
+        // the thread whose edge has that smallest weight records the edge's index
+        if (minIdx != UINT16_MAX && maze->edges[minIdx] == minWeightEdge[id]) {
+            minEdgeIdx[id] = minIdx;
+        }
 
         // WE NEED TO CHECK IF THE EDGE WE ARE ADDING IS NOT AN EDGE ALREADY ADDED
         // OR IS NOT AN EDGE THAT CONNECTS TWO VERTICES IN THE SAME CONNECTED COMPONENT
@@ -220,7 +244,10 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
         // pthread_mutex_unlock(&lock);
         
         // Used atomicExch to deal with concurrency here
-        bool flag = (atomicExch(&maze->added[minWeightEdge[id]], 1) == 0);
+        // Look up the index of this component's lightest edge.
+        // If it is still UINT16_MAX, this component found no candidate edge this round.
+        uint16_t edgeIdx = minEdgeIdx[id];
+        bool flag = (edgeIdx != UINT16_MAX) && (atomicExch(&maze->added[edgeIdx], 1) == 0);
         __syncthreads();
 
         if (flag) {
@@ -240,7 +267,7 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
             // If not, it is a vertical edge, so the other vertex can be obtained by adding DIM.
 
             pair_t majorMinor;
-            edgeToVertex(minWeightEdge[id], &majorMinor);
+            edgeToVertex(edgeIdx, &majorMinor);
             uint16_t minorVertex = majorMinor.node1;
             uint16_t majorVertex = majorMinor.node2;
             
@@ -252,9 +279,9 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
                 uint16_t temp = minorId;
                 minorId = majorId;
                 majorId = temp;
-                majorMinor.node1 = minorId;
-                majorMinor.node2 = majorId;
             }
+            majorMinor.node1 = minorId;
+            majorMinor.node2 = majorId;
 
             // I WILL NEED TO MAKE A dyanmically allocated array (__shared__) THAT ADDS THE PAIR OF minorId and majorId, so that all threads can simultaneously
             // pthread_mutex_lock(&lock);
@@ -270,12 +297,19 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
         // Then, we will retrieve its majorId and minorId.
         // Then each thread will check if its own ID matches with majorId.
         // If it does, replace it with minorId.
-        for (int i = 0; i < pairCount; i++) {
-            pair_t currPair = majorToMinor[i]; // Retrieve current pair
-            if (maze->ids[threadIdx.x] == currPair.node2) {
-                maze->ids[threadIdx.x] = currPair.node1;
+        int changed;
+        do {
+            bool mine = false;
+            for (int i = 0; i < pairCount; i++) {
+                pair_t currPair = majorToMinor[i]; // Retrieve current pair
+                if (maze->ids[threadIdx.x] == currPair.node2) {
+                    maze->ids[threadIdx.x] = currPair.node1;
+                    mine = true;
+                }
             }
-        }
+            changed = __syncthreads_count(mine);
+        } while (changed > 0);
+
         // Once every thread finishes updating their IDs, aka we've connected the components together, we sync threads.
         __syncthreads();
 
