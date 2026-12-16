@@ -171,6 +171,7 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
     minEdgeIdx[threadIdx.x] = UINT16_MAX;
     __shared__ pair_t majorToMinor[SIZE]; // Pairs of minor-major pairs where majorid needs to be replaced by the minorid in the same pair
     __shared__ int pairCount; // Keeps track of how many entries of majorToMinor we are considering for this iteration.
+    __shared__ uint32_t label[DIM * DIM]; // label[c] = the ID that old component ID c ends up with after this round's merges
     pairCount = 0;
     __syncthreads();
     do {
@@ -188,11 +189,11 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
             !(maze->added[left]) && (minIdx == UINT16_MAX || maze->edges[left] < maze->edges[minIdx])) {
             minIdx = left;
         }
-        if (bottom >= 0 && maze->ids[threadIdx.x + 1] != myId && 
+        if (bottom >= 0 && maze->ids[threadIdx.x + DIM] != myId && 
             !(maze->added[bottom]) && (minIdx == UINT16_MAX || maze->edges[bottom] < maze->edges[minIdx])) {
             minIdx = bottom;
         }
-        if (top >= 0 && maze->ids[threadIdx.x + 1] != myId && 
+        if (top >= 0 && maze->ids[threadIdx.x - DIM] != myId && 
             !(maze->added[top]) && (minIdx == UINT16_MAX || maze->edges[top] < maze->edges[minIdx])) {
             minIdx = top;
         }
@@ -293,22 +294,27 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
         // Then, we sync the threads, and go through the pairs of minorId and majorId in the array to update the majorIds to minorIds.
         // NOTE TO SELF: WE WILL NEED A PAIR STRUCT SO WE COULD UPDATE THE CODE SO THE FUNCTION WHER WE PASS IN THE EDGE CAN RETURN THE STRUCT.
         
-        // First, we need to take out an element from the majorToMinor array, and increment pairCount.
-        // Then, we will retrieve its majorId and minorId.
-        // Then each thread will check if its own ID matches with majorId.
-        // If it does, replace it with minorId.
+        // Work out which ID each old component ID ends up with after this round's merges.
+        label[threadIdx.x] = threadIdx.x;
+        __syncthreads();
         int changed;
         do {
             bool mine = false;
-            for (int i = 0; i < pairCount; i++) {
-                pair_t currPair = majorToMinor[i]; // Retrieve current pair
-                if (maze->ids[threadIdx.x] == currPair.node2) {
-                    maze->ids[threadIdx.x] = currPair.node1;
-                    mine = true;
+            if (threadIdx.x < pairCount) { // One thread per pair
+                pair_t p = majorToMinor[threadIdx.x];
+                uint32_t m = min(label[p.node1], label[p.node2]);
+                if (atomicMin(&label[p.node1], m) > m) {
+                    mine = true; // This means m was smaller
+                }
+                if (atomicMin(&label[p.node2], m) > m) {
+                    mine = true; // This means m was smaller
                 }
             }
             changed = __syncthreads_count(mine);
         } while (changed > 0);
+
+        // Each vertex replaces old ID with the new ID after merging has been done.
+        maze->ids[threadIdx.x] = label[maze->ids[threadIdx.x]];
 
         // Once every thread finishes updating their IDs, aka we've connected the components together, we sync threads.
         __syncthreads();
