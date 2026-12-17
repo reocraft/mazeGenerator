@@ -413,9 +413,6 @@ int main(int argc, char** argv) {
     else {
         // Take our input and make it an int
         uint16_t idx = atoi(argv[1]);
-        if (idx > BLOCK_NUM) {
-            idx = 0;
-        }
         printMaze(mazes, f, idx);
     }
     fclose(f);
