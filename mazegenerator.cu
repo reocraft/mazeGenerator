@@ -14,8 +14,6 @@
 #define THREADS_NUM 1024
 #define BLOCK_NUM 128
 
-// pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-
 typedef struct maze {
     uint16_t nodes[DIM * DIM]; // Contains all vertices of graph
     uint16_t ids[DIM * DIM]; // Contains ids of all verticies; id corresponds to node of same index
@@ -28,6 +26,7 @@ typedef struct pair {
     uint16_t node2;
 } pair_t;
 
+// Used for pseudo random number generator
 __device__ uint32_t xorshift(uint32_t& state){
     state ^= state << 13;
     state ^= state >> 17;
@@ -75,6 +74,8 @@ __device__ __host__ int rightEdge(uint16_t index) {
     }
 }
 
+// Takes index of vertex, and returns the index of the left edge
+// If edge does not exist to the left, return -1
 __device__ int leftEdge(uint16_t index) {
     uint16_t row = index / DIM;
     uint16_t col = index % DIM;
@@ -100,6 +101,8 @@ __device__ __host__ int bottomEdge(uint16_t index) {
     }
 }
 
+// Takes index of the vertex, and returns the index of the top edge
+// If edge does not exist above, return -1.
 __device__ int topEdge(uint16_t index) {
     uint16_t row = index / DIM;
     // Check if we are not on the top most row.
@@ -121,16 +124,14 @@ __device__ void edgeToVertex(uint16_t index, pair_t* res) {
         res->node1 = index + row;
         res->node2 = index + row + 1;
     } else {
-
         res->node1 = index - (DIM * (DIM - 1));
         res->node2 = index - (DIM * (DIM - 1)) + DIM;
     }
 }
 
 
-// WE CANNOT USE LOCKS
-// ALTERNATIVE IDEA TO FIX THEM: Add an additional thread per block which deals with the stuff
-// that we currently have to use a lock for
+// The kernel invoked by the CPU to be ran on the GPU
+// This kernel is what actually runs our MST algorithm
 __global__ void kernel(maze_t* mazes, unsigned long long seed) {
     // Do the actual maze generation using the algorithm
     // The pointer to THE maze we are creating
@@ -152,11 +153,7 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
     // Wait for all threads to sync up
     __syncthreads();
 
-    // Start looking for lowest weight edge from here
-    // DO THIS STUFF IN A LOOP
-    // NOTE TO SELF: THINK OF A GOOD CONDITION FOR TERMINATION: MAYBE HAVE RANKS?
-    // CONSIDER USING __synthreads_count(), so that we tally up how many vertices have ID == 0, so then when
-    // every single vertex has id == 0, then count should go up to DIM * DIM, and when that holds true, we can terminate
+    // Boolean that helps keep track of termination condition
     bool finished = false;
     // For each ID (aka connected component), stores the WEIGHT of its lowest-weight edge.
     __shared__ uint32_t minWeightEdge[DIM * DIM];
@@ -170,13 +167,22 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
     __shared__ uint32_t label[DIM * DIM]; // label[c] = the ID that old component ID c ends up with after this round's merges
     pairCount = 0;
     __syncthreads();
+    
+    // Use a do while loop which checks if all IDs are 0 at the end, and if not, run the loop again
+    // If all IDs are 0, then that means we have one connected component, so our tree is constructed.
+    // Hence, we can terminate.
     do {
         pairCount = 0;
         minWeightEdge[threadIdx.x] = UINT32_MAX;
         minEdgeIdx[threadIdx.x] = UINT16_MAX;
         __syncthreads();
-        uint16_t minIdx = UINT16_MAX;
+
+        uint16_t minIdx = UINT16_MAX; // UINT16_MAX is used when we don't have a valid minIdx yet
         uint16_t myId = maze->ids[threadIdx.x];
+        
+        // Look for the weights of the edges to the right, left, bottom, and top of the vertex this thread is responsible for.
+        // Check if an edge exists, and if so, check if the ID is different from this vertex's ID, so we don't make a cycle.
+        // Then, check if this edge has a lower cost than the edge found in minIdx. If it is lower, update minIdx.
         if (right >= 0 && maze->ids[threadIdx.x + 1] != myId && 
             !maze->added[right] && minIdx == UINT16_MAX) {
             minIdx = right;
@@ -210,10 +216,6 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
             minEdgeIdx[id] = minIdx;
         }
 
-        // WE NEED TO CHECK IF THE EDGE WE ARE ADDING IS NOT AN EDGE ALREADY ADDED
-        // OR IS NOT AN EDGE THAT CONNECTS TWO VERTICES IN THE SAME CONNECTED COMPONENT
-
-
         // have the threads sync up
         __syncthreads();
 
@@ -236,11 +238,6 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
             // Then check their IDs, and find which one is the smaller of the two.
             // The smaller one will be the "destination ID" we want to change to, and the bigger one will be our "target ID" that we will need to check to be replaced.
             // This target ID and destination ID wil need to be stored in some shared variable, and we can have all threads check for targetID and update to destinationID.
-
-            // Function can only return 1 value, so will return the vertex with the smaller index.
-            // Then, we will check if the value is less than DIM * (DIM - 1).
-            // If so, it is a horizontal edge, so the other vertex can be obtained by adding 1.
-            // If not, it is a vertical edge, so the other vertex can be obtained by adding DIM.
 
             pair_t majorMinor;
             edgeToVertex(edgeIdx, &majorMinor);
@@ -302,6 +299,7 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
 
 }
 
+// The function ran by the CPU which invokes the kernel
 void makeMazes(maze_t* mazes, unsigned long long seed) {
     maze_t* gpu_mazes;
 
@@ -333,7 +331,11 @@ void makeMazes(maze_t* mazes, unsigned long long seed) {
     cudaFree(gpu_mazes);
 }
 
+// Prints the maze specified by the idx.
 void printMaze(maze_t* mazes, FILE* f, uint16_t idx) {
+    // If idx we pass is greater than BLOCK_NUM, we can access parts of memory that we shouldn't be accessing.
+    // So, do a modulo operator with BLOCK_NUM so that idx will never access parts of memory that we shouldn't be accessing.
+    idx = idx % BLOCK_NUM;
     // Select which maze we are printing
     maze_t* maze = &mazes[idx];
     // Top border
@@ -374,6 +376,7 @@ void printMaze(maze_t* mazes, FILE* f, uint16_t idx) {
     fprintf(f, "\n");
 }
 
+// Prints out all the mazes into one file.
 void printAllMazes(maze_t* mazes, FILE* f) {
     for (int i = 0; i < BLOCK_NUM - 1; i++) {
         printMaze(mazes, f, i);
@@ -410,7 +413,7 @@ int main(int argc, char** argv) {
     else {
         // Take our input and make it an int
         uint16_t idx = atoi(argv[1]);
-        if (idx > 128) {
+        if (idx > BLOCK_NUM) {
             idx = 0;
         }
         printMaze(mazes, f, idx);
