@@ -1,2 +1,5 @@
 # Don't include our compiled code
 mazegenerator
+
+# Also don't include our generated mazes' text files
+*.txt
