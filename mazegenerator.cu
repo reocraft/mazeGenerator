@@ -214,31 +214,10 @@ __global__ void kernel(maze_t* mazes, unsigned long long seed) {
         // OR IS NOT AN EDGE THAT CONNECTS TWO VERTICES IN THE SAME CONNECTED COMPONENT
 
 
-        // int globalMinIdx;
-        // pthread_mutex_lock(&lock);
-        // uint16_t id = maze->ids[threadIdx.x];
-        // globalMinIdx = minWeightEdge[id]; // Grab min weight edge of THIS given connected component
-        // if (globalMinIdx == -1) {
-        //     globalMinIdx = minIdx;
-        //     minWeightEdge[id] = minIdx;
-        // } else if (maze->edges[minIdx] < maze->edges[globalMinIdx]) {
-        //     globalMinIdx = minIdx;
-        //     minWeightEdge[id] = minIdx;
-        // }
-        // pthread_mutex_unlock(&lock);
-
         // have the threads sync up
         __syncthreads();
 
         // Actually add the edge we found from the locked code chunk above, then merge IDs of connected components together
-
-        // pthread_mutex_lock(&lock);
-        // bool flag = false;
-        // if (!maze->added[globalMinIdx]) {
-        //     flag = true;
-        //     maze->added[globalMinIdx] = true;
-        // }
-        // pthread_mutex_unlock(&lock);
         
         // Used atomicExch to deal with concurrency here
         // Look up the index of this component's lightest edge.
@@ -354,7 +333,9 @@ void makeMazes(maze_t* mazes, unsigned long long seed) {
     cudaFree(gpu_mazes);
 }
 
-void printMaze(maze_t* maze, FILE* f) {
+void printMaze(maze_t* mazes, FILE* f, uint16_t idx) {
+    // Select which maze we are printing
+    maze_t* maze = &mazes[idx];
     // Top border
     for (int i = 0; i < (2 * DIM + 1); i++) {
         fprintf(f, "X");
@@ -393,95 +374,47 @@ void printMaze(maze_t* maze, FILE* f) {
     fprintf(f, "\n");
 }
 
-// void printMaze(maze_t* maze, FILE* f) {
-//     //c :)
-//          // Print vertex, horizontal edge, vertex, etc.
-//          if (r % 2 == 0) {
-//              for (int c = 0; c < DIM; c++) {
-//                 // Print vertex and horizontal edge
-//                 // Print vertex
-//                  fprintf(f, " ");
-//                 if (rightEdge(r/2 * DIM + c) != -1 && maze->added[rightEdge(r/2 * DIM + c)]) {
-//                     fprintf(f, " ");
-//                 } else {
-//                     fprintf(f, "X");
-//                 // Print horizontal edge (the last column has none; the right border closes the row)
-//                 if (c < DIM - 1) {
-//                     int edge = rightEdge(r/2 * DIM + c);
-//                     fprintf(f, maze->added[edge] ? " " : "X");
-//                  }
-                
-//              }}
-//              fprintf(f, "X\n");
-//  // Print vertical edge, vertex, vertical edge, etc.
-//         } else { // Print vertical edge, wall corner, vertical edge, etc.
-//              for (int c = 0; c < DIM; c++) {
-//                 if (bottomEdge(r/2 * DIM + c) != -1 && maze->added[bottomEdge(r/2 * DIM + c)]) {
-//                     fprintf(f, " ");
-//                     if (c < DIM - 1) {
-//                         fprintf(f, "X");
-//                     }
-//                 int edge = bottomEdge(r/2 * DIM + c);
-//                 fprintf(f, maze->added[edge] ? " " : "X");
-//                 // Corner between two vertical edges is always a wall
-//                 if (c < DIM - 1) {
-//                     fprintf(f, "X");
-//                  }
-//              }
-//             fprintf(f, "\n");
-//             fprintf(f, "X\n");
-//         }         
-//         }
-//     }
-    
-// --------------------
-//     for (int i = 0; i < (2 * DIM + 1); i++) {
-//         fprintf(f, "X");
-//     }
-//     fprintf(f, "\n");
-//     for (int r = 0; r < (2 * DIM - 1); r++) {
-//         fprintf(f, "X");
-//         // Print vertex, horizontal edge, vertex, etc.
-//         if (r % 2 == 0) {
-//             for (int c = 0; c < DIM; c++) {
-//                 // Print vertex
-//                 fprintf(f, " ");
-//                 // Print horizontal edge (the last column has none; the right border closes the row)
-//                 if (c < DIM - 1) {
-//                     int edge = rightEdge(r/2 * DIM + c);
-//                     fprintf(f, maze->added[edge] ? " " : "X");
-//                 }
-//             }
-//             fprintf(f, "X\n");
-//         } else { // Print vertical edge, wall corner, vertical edge, etc.
-//             for (int c = 0; c < DIM; c++) {
-//                 int edge = bottomEdge(r/2 * DIM + c);
-//                 fprintf(f, maze->added[edge] ? " " : "X");
-//                 // Corner between two vertical edges is always a wall
-//                 if (c < DIM - 1) {
-//                     fprintf(f, "X");
-//                 }
-//             }
-//             fprintf(f, "X\n");
-//         }
-        
-//     }
-//     for (int i = 0; i < (2 * DIM + 1); i++) {
-//         fprintf(f, "X");
-//     }
-//     fprintf(f, "\n");
-// }
+void printAllMazes(maze_t* mazes, FILE* f) {
+    for (int i = 0; i < BLOCK_NUM - 1; i++) {
+        printMaze(mazes, f, i);
+        fprintf(f, "\n\n");
+    }
+    printMaze(mazes, f, BLOCK_NUM - 1);
+    fprintf(f, "\n");
+}
 
+
+// We can pass in different arguments for different behavior.
+// No args: print first maze
+// ./mazegenerator NUM: pick the NUM'th maze in the array of mazes to print
+// ./mazegenerator all: print all of the mazes :)
 int main(int argc, char** argv) {
+    if (argc > 2) {
+        perror("TOO MANY ARGUMENTS!");
+        return EXIT_FAILURE;
+    }
     // Make an array of mazes
     maze_t mazes[BLOCK_NUM];
     makeMazes(mazes, time(NULL));
     FILE *f;
-    f = fopen("maze3.txt", "w");
+    f = fopen("exampleMaze.txt", "w");
     if (f == NULL) {
         perror("Error opening file\n");
     }
-    printMaze(mazes, f);
+    if (argc == 1) {
+        printMaze(mazes, f, 0);
+    }
+    else if (strcmp(argv[1], "all") == 0) {
+        printAllMazes(mazes, f);
+    }
+    else {
+        // Take our input and make it an int
+        uint16_t idx = atoi(argv[1]);
+        if (idx > 128) {
+            idx = 0;
+        }
+        printMaze(mazes, f, idx);
+    }
     fclose(f);
     
     return 0;
