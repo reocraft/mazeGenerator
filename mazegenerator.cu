@@ -4,15 +4,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-// #include <pthread.h>
 #include <curand_kernel.h>
-#include <time.h>
 
 // Configurations of our maze
 #define DIM 32
 #define SIZE (2 * DIM * (DIM - 1))
 #define THREADS_NUM 1024
-#define BLOCK_NUM 128
+#define BLOCK_NUM 512
 
 typedef struct maze {
     uint16_t nodes[DIM * DIM]; // Contains all vertices of graph
